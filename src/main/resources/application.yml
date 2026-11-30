@@ -47,6 +47,7 @@ management:
 # Billing Service
 billing:
   billing_proxy: ${BILLING_PROXY:http://localhost:8280}
+  invoice_service: ${INVOICE_SERVICE:http://localhost:8380}
 
 # BillCycle
 billCycle:

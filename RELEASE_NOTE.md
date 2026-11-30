@@ -2,6 +2,12 @@
 
 **Release Notes** of the *Billing Scheduler* software:
 
+### <code>2.0.5</code> :calendar: 30/11/2026
+**BugFixing**
+* Updated `TmfPersistenceService` to fix duplication of ACBRs already generated in the persistence layer.
+**Improvements**
+* Enhanced JSON serialization by adding support for Gson @SerializedName annotations in Jackson ObjectMapper.
+
 ### <code>2.0.4</code> :calendar: 12/11/2026
 **BugFixing**
 * Updated `BillCycleService` to fix billing period start data

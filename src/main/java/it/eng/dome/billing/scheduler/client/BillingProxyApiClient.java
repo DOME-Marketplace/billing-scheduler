@@ -1,5 +1,6 @@
 package it.eng.dome.billing.scheduler.client;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import org.slf4j.Logger;
@@ -30,6 +31,7 @@ public class BillingProxyApiClient {
 	private static final Logger logger = LoggerFactory.getLogger(BillingProxyApiClient.class);
 	
 	private final String BILL_PATH = "/billing/bill";
+	private final String APPLY_TAXES_PATH = "/billing/applyTaxes";
 	
 	@Autowired
 	private RestClient restClient;
@@ -69,6 +71,30 @@ public class BillingProxyApiClient {
 			
 		if (response != null && response.getBody() != null) {
 			return response.getBody();
+		}else {
+			throw new BillingSchedulerException("Error in the invocation of the BillingProxy API: " + url + " - Response body is null");
+		}
+    }
+    
+    public Invoice billingApplyTaxes(@NotNull Invoice invoiceWithoutTaxes) throws BillingSchedulerException{
+    	
+        
+    	String url =URLUtils.buildUrl(billinProxyUrl, APPLY_TAXES_PATH);
+		logger.debug("Invocation of BillingProxy API: {}", url);
+		
+		List<Invoice> invoicesIn=new ArrayList<Invoice>();
+		invoicesIn.add(invoiceWithoutTaxes);
+		
+		ResponseEntity<List<Invoice>> response = restClient.post()
+		        .uri(url)
+		        .contentType(MediaType.APPLICATION_JSON)
+		        .body(invoicesIn)
+		        .retrieve()
+		        .toEntity(new ParameterizedTypeReference<List<Invoice>>() {});
+			
+		if (response != null && response.getBody() != null) {
+			List<Invoice> invoicesOut=response.getBody();
+			return invoicesOut.get(0);
 		}else {
 			throw new BillingSchedulerException("Error in the invocation of the BillingProxy API: " + url + " - Response body is null");
 		}
