@@ -112,7 +112,7 @@ public class BillingSchedulerService {
 						// Gets all the billingPeriods that overlap the interval [ limitDate - monthsBack  ,  limitDate ]
 						List<TimePeriod> filteredBillingPeriods=filterBillingPeriods(billingPeriods, limitDate, monthsBack);
 						String filteredPeriodsString = filteredBillingPeriods.stream()
-							    .map(bp -> "[" + bp.getStartDateTime() + " - " + bp.getEndDateTime() + "]")
+							    .map(bp -> "[" + bp.getStartDateTime() + " - " + bp.getEndDateTime() + ")")
 							    .collect(Collectors.joining(", "));
 
 						logger.debug("Filtered BillingPeriods back of {} months: {}", monthsBack, filteredPeriodsString);
@@ -120,12 +120,12 @@ public class BillingSchedulerService {
 						// Invocation of BillingProxy for bills calculation
 						for(TimePeriod billingPeriod:filteredBillingPeriods) {
 							List<Invoice> invoicesInBillingPeriod= billingProxyApiClient.billingBill(product.getId(), billingPeriod);
-							logger.debug("Number of invoices generated for Product {} in billingPeriod [{}-{}]:{}",
+							logger.debug("Number of invoices generated for Product {} in billingPeriod [{}-{}):{}",
 									product.getId(), billingPeriod.getStartDateTime(),billingPeriod.getEndDateTime(),invoicesInBillingPeriod.size());
 							invoices.addAll(invoicesInBillingPeriod);
 						}
 						
-						logger.debug("Total numeber of invoices generated in the interval [{}-{}]: {}",limitDate.minusMonths(monthsBack),limitDate,invoices.size());
+						logger.debug("Total numeber of invoices generated in the interval [{}-{}): {}",limitDate.minusMonths(monthsBack),limitDate,invoices.size());
 						
 						//Invoke persistence service to store invoices
 						tmfPersistenceService.persistAllInvoices(invoices, product.getId());
@@ -188,7 +188,7 @@ public class BillingSchedulerService {
 		
 		if(!billingPeriods.isEmpty()) {
 			String periodsString = billingPeriods.stream()
-				    .map(bp -> "[" + bp.getStartDateTime() + " - " + bp.getEndDateTime() + "]")
+				    .map(bp -> "[" + bp.getStartDateTime() + " - " + bp.getEndDateTime() + ")")
 				    .collect(Collectors.joining(", "));
 
 			logger.debug("BillingPeriods for Product '{}': {}", product.getId(), periodsString);

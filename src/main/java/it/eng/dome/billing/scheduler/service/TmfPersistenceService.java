@@ -1,5 +1,6 @@
 package it.eng.dome.billing.scheduler.service;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -12,6 +13,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import it.eng.dome.billing.scheduler.client.BillingProxyApiClient;
 import it.eng.dome.billing.scheduler.exception.BillingSchedulerValidationException;
 import it.eng.dome.billing.scheduler.exception.ExternalServiceException;
 import it.eng.dome.billing.scheduler.model.Role;
@@ -20,7 +22,6 @@ import it.eng.dome.billing.scheduler.validator.TMFEntityValidator;
 import it.eng.dome.brokerage.api.AppliedCustomerBillRateApis;
 import it.eng.dome.brokerage.api.CustomerBillApis;
 import it.eng.dome.brokerage.model.Invoice;
-import it.eng.dome.tmforum.tmf678.v4.model.AppliedBillingRateCharacteristic;
 import it.eng.dome.tmforum.tmf678.v4.model.AppliedCustomerBillingRate;
 import it.eng.dome.tmforum.tmf678.v4.model.AppliedCustomerBillingRateCreate;
 import it.eng.dome.tmforum.tmf678.v4.model.BillRef;
@@ -47,6 +48,10 @@ public class TmfPersistenceService {
     
     @Autowired
     private TMFEntityValidator tmfEnityValidator;
+    
+    @Autowired
+	private BillingProxyApiClient billingProxyApiClient;
+    
     
     /**
      * Persists in TMF a list of Invoice related to a product
@@ -82,30 +87,112 @@ public class TmfPersistenceService {
      * @throws Exception if an error occurs during the processing
      */
     public Invoice persistInvoice(@NotNull Invoice invoice,  @NotNull String productId) throws Exception {
-    	
-    	CustomerBill persistedCB=this.persistCustomerBill(invoice.getCustomerBill(), productId);
-    	
-		if(persistedCB!=null) {
-			List<AppliedCustomerBillingRate> acbrs=invoice.getAcbrs();
-			List<AppliedCustomerBillingRate> persistedAcbrs=new ArrayList<AppliedCustomerBillingRate>();
-		
-			for (AppliedCustomerBillingRate acbr : acbrs) {
-                BillRef billRef = new BillRef();
-                billRef.setId(persistedCB.getId());
-                acbr.setBill(billRef);
-                acbr.setIsBilled(true);
-                AppliedCustomerBillingRate persistedAcbr= persistAppliedCustomerBillingRate(acbr);
-                persistedAcbrs.add(persistedAcbr);
-            }
-			
-			return new Invoice(persistedCB, persistedAcbrs);
-		}
-    	else {
-    		logger.info("Local Invoice is already on TMF");
-            return null;
+
+    	logger.debug("Start persist the invoice...");
+
+    	// Keep only ACBRs not already persisted
+    	List<AppliedCustomerBillingRate> newAcbrs =
+    			getNewAcbrs(invoice.getAcbrs());
+
+    	// CASE 1:
+    	// all ACBRs already exist
+    	if (newAcbrs.isEmpty()) {
+
+    		logger.info(
+    				"Invoice skipped. All ACBRs already exist in TMF");
+
+    		return null;
     	}
-    	
-	}
+
+    	boolean allAcbrsAreNew =newAcbrs.size() == invoice.getAcbrs().size();
+
+    	CustomerBill cbToPersist;
+
+    	// CASE 2:
+    	// all ACBRs are new
+    	// no need to rebuild the invoice
+    	if (allAcbrsAreNew) {
+
+    		logger.debug(
+    				"All {} ACBRs must be persisted in TMF",
+    				newAcbrs.size());
+
+    		// CLONE
+    		cbToPersist =
+    				CustomerBill.fromJson(
+    						invoice.getCustomerBill().toJson());
+    	}
+    	// CASE 3:
+    	// some ACBRs already exist, some are new
+    	// rebuild invoice and reapply taxes
+    	else {
+
+    		logger.debug(
+    				"{} of {} ACBRs are new. Rebuilding invoice",
+    				newAcbrs.size(),
+    				invoice.getAcbrs().size());
+
+    		CustomerBill rebuiltCustomerBill =
+    				createCustomerBillForNewAcbrs(
+    						invoice.getCustomerBill(),
+    						newAcbrs);
+
+    		Invoice rebuiltInvoice =
+    				new Invoice(
+    						rebuiltCustomerBill,
+    						newAcbrs);
+
+    		Invoice taxedInvoice = billingProxyApiClient.billingApplyTaxes(rebuiltInvoice);
+
+    		cbToPersist =
+    				taxedInvoice.getCustomerBill();
+
+    		// use taxed ACBRs if invoice service modifies them
+    		newAcbrs =
+    				taxedInvoice.getAcbrs();
+    	}    
+
+    	CustomerBill persistedCB =
+    			persistCustomerBill(
+    					cbToPersist,
+    					productId);
+
+    	if (persistedCB == null) {
+
+    		logger.info(
+    				"CustomerBill already exists");
+
+    		return null;
+    	}
+
+    	List<AppliedCustomerBillingRate> persistedAcbrs =
+    			new ArrayList<>();
+
+    	for (AppliedCustomerBillingRate acbr : newAcbrs) {
+
+    		AppliedCustomerBillingRate acbrToPersist =
+    				AppliedCustomerBillingRate.fromJson(
+    						acbr.toJson());
+
+    		BillRef billRef = new BillRef();
+    		billRef.setId(persistedCB.getId());
+
+    		acbrToPersist.setBill(billRef);
+    		acbrToPersist.setIsBilled(true);
+
+    		AppliedCustomerBillingRate persistedAcbr =
+    				persistAppliedCustomerBillingRate(
+    						acbrToPersist);
+
+    		persistedAcbrs.add(
+    				persistedAcbr);
+    	}
+
+    	return new Invoice(
+    			persistedCB,
+    			persistedAcbrs);
+
+    }
     
 
     /**
@@ -137,7 +224,7 @@ public class TmfPersistenceService {
      * 
      */
     public AppliedCustomerBillingRate persistAppliedCustomerBillingRate(@NotNull AppliedCustomerBillingRate acbr) throws Exception {
-        AppliedCustomerBillingRate existingACBR = isAcbrAlreadyInTMF(acbr);
+        /*AppliedCustomerBillingRate existingACBR = isAcbrAlreadyInTMF(acbr);
 
         if (existingACBR == null) {
             AppliedCustomerBillingRate acbrToPersist = watermark(acbr);
@@ -149,7 +236,25 @@ public class TmfPersistenceService {
         } else {
             logger.info("Local ACBR is already on TMF with id {}", existingACBR.getId());
             return existingACBR;
-        }
+        }*/
+    	
+    	 AppliedCustomerBillingRate acbrToPersist =
+    	            watermark(acbr);
+
+    	    AppliedCustomerBillingRateCreate acbrc =
+    	            AppliedCustomerBillingRateCreate.fromJson(
+    	                    acbrToPersist.toJson());
+
+    	    String createdId =
+    	            appliedCustomerBillRateApis
+    	                    .createAppliedCustomerBillingRate(
+    	                            acbrc);
+
+    	    logger.info(
+    	            "PERSISTENCE: created ACBR with id {}",
+    	            createdId);
+
+    	    return tmfDataRetriever.getACBR(createdId);
     }
 
     /**
@@ -183,11 +288,13 @@ public class TmfPersistenceService {
                     // Compare related parties ---
                     boolean relatedPartyMatchBuyer = relatedPartyMatchBuyer(cb.getRelatedParty(), candidate.getRelatedParty());
                     boolean relatedPartyMatchSeller = relatedPartyMatchSeller(cb.getRelatedParty(), candidate.getRelatedParty());
+                    boolean relatedPartyMatchBuyerOperator = relatedPartyMatchBuyerOperator(cb.getRelatedParty(), candidate.getRelatedParty());
+                    boolean relatedPartyMatchSellerOperator = relatedPartyMatchSellerOperator(cb.getRelatedParty(), candidate.getRelatedParty());
 
                     // Compare taxIncludedAmount
                     boolean taxIncludedAmountMatch=this.moneyEquals(cb.getTaxIncludedAmount(), candidate.getTaxIncludedAmount());
                     
-                    if (productMatch && relatedPartyMatchBuyer && relatedPartyMatchSeller && taxIncludedAmountMatch) {
+                    if (productMatch && relatedPartyMatchBuyer && relatedPartyMatchSeller && relatedPartyMatchBuyerOperator && relatedPartyMatchSellerOperator && taxIncludedAmountMatch) {
                         found[0] = candidate;
                         stop.set(true);
                         logger.debug("Matching CustomerBill found in TMF: {}", candidate.getId());
@@ -257,20 +364,6 @@ public class TmfPersistenceService {
         
      }
 
-    
-    /**
-     *  Compare on the following fields: product, periodcoverage, billingAccount, type, taxExcludedAmount
-     *  @param acbr1 first ACBR
-     *  @param acbr2 second ACBR
-     *  @return true if match, false otherwise
-     * @throws BillingSchedulerValidationException 
-     */
-    /*private static boolean match(@NotNull AppliedCustomerBillingRate acbr1, @NotNull AppliedCustomerBillingRate acbr2) {
-        Map<String, String> acbr1map = buildComparisonMap(acbr1);
-        Map<String, String> acbr2map = buildComparisonMap(acbr2);
-        return mapsMatch(acbr1map, acbr2map);
-    }*/
-
     private boolean characteristicPopEquals(@NotNull AppliedCustomerBillingRate acbr1,
     		@NotNull AppliedCustomerBillingRate acbr2){
     	
@@ -295,54 +388,6 @@ public class TmfPersistenceService {
 
     	return Objects.equals(popId1, popId2);
 	}
-
-	/**
-     * Build a map of fields to compare for an ACBR.
-     * @param acbr the AppliedCustomerBillingRate
-     * @return map of fields to compare
-     * 
-     */
-    /*private static Map<String, String> buildComparisonMap(@NotNull AppliedCustomerBillingRate acbr) {
-        Map<String, String> map = new HashMap<>();
-        if (acbr.getProduct() != null && acbr.getProduct().getId() != null)
-            map.put("product.id", acbr.getProduct().getId());
-        if (acbr.getPeriodCoverage() != null) {
-            if (acbr.getPeriodCoverage().getStartDateTime() != null)
-                map.put("periodCoverage.startDateTime",
-                        acbr.getPeriodCoverage().getStartDateTime().truncatedTo(ChronoUnit.SECONDS).toString());
-            if (acbr.getPeriodCoverage().getEndDateTime() != null)
-                map.put("periodCoverage.endDateTime",
-                        acbr.getPeriodCoverage().getEndDateTime().truncatedTo(ChronoUnit.SECONDS).toString());
-        }
-        if (acbr.getBillingAccount() != null && acbr.getBillingAccount().getId() != null)
-            map.put("billingAccount.id", acbr.getBillingAccount().getId());
-        if (acbr.getType() != null)
-            map.put("type", acbr.getType());
-        if (acbr.getTaxExcludedAmount() != null && acbr.getTaxExcludedAmount().getValue() != null)
-            map.put("taxExcludedAmount.value", acbr.getTaxExcludedAmount().getValue().toString());
-        return map;
-    }
-
-    /**
-	 * Compare two maps for matching keys and values.
-	 * @param map1 first map
-	 * @param map2 second map
-	 * @return true if maps match, false otherwise
-	 */
-    
-    /*private static boolean mapsMatch(@NotNull Map<String, String> map1, @NotNull Map<String, String> map2) {
-        // check all elements in map1 are also in map2 with the same value
-        for(String k:map1.keySet()) {
-            if(map1.get(k)!=null && !map1.get(k).equals(map2.get(k)))
-                return false;
-        }
-        // check all elements in map2 are also in map1 with the same value
-        for(String k:map2.keySet()) {
-            if(map2.get(k)!=null && !map2.get(k).equals(map1.get(k)))
-                return false;
-        }
-        return true;
-    }*/
 
 
     private static AppliedCustomerBillingRate watermark(@NotNull AppliedCustomerBillingRate acbr) {
@@ -378,14 +423,39 @@ public class TmfPersistenceService {
     private boolean relatedPartyMatchBuyer(@NotNull List<RelatedParty> rl1,@NotNull List<RelatedParty> rl2) {
     	
         String rlId1 = this.getRelatedPartyIdByRole(rl1, Role.BUYER.getValue());
-        if(rlId1==null)
-        	rlId1=this.getRelatedPartyIdByRole(rl1, "Customer");
         String rlId2 = this.getRelatedPartyIdByRole(rl2, Role.BUYER.getValue());
-        if(rlId2==null)
-        	rlId2=this.getRelatedPartyIdByRole(rl2, "Customer");
 
         return rlId1.equals(rlId2);
     }
+    
+    /**
+     * 	Compare related parties of for matching BUYER OPERATOR roles.
+     * @param rl1 A first list of relatedParty to match
+     * @param rl2 A second list of relatedParty to match
+     * @return true is the related parties match BUYER OPERATOR role
+     */
+    private boolean relatedPartyMatchBuyerOperator(@NotNull List<RelatedParty> rl1,@NotNull List<RelatedParty> rl2) {
+    	
+        String rlId1 = this.getRelatedPartyIdByRole(rl1, Role.BUYER_OPERATOR.getValue());
+        String rlId2 = this.getRelatedPartyIdByRole(rl2, Role.BUYER_OPERATOR.getValue());
+
+        return rlId1.equals(rlId2);
+    }
+    
+    /**
+     * 	Compare related parties of for matching SELLER OPERATOR roles.
+     * @param rl1 A first list of relatedParty to match
+     * @param rl2 A second list of relatedParty to match
+     * @return true is the related parties match SELLER OPERATOR role
+     */
+    private boolean relatedPartyMatchSellerOperator(@NotNull List<RelatedParty> rl1,@NotNull List<RelatedParty> rl2) {
+    	
+        String rlId1 = this.getRelatedPartyIdByRole(rl1, Role.SELLER_OPERATOR.getValue());
+        String rlId2 = this.getRelatedPartyIdByRole(rl2, Role.SELLER_OPERATOR.getValue());
+
+        return rlId1.equals(rlId2);
+    }
+    
     
     /**
      *Compare related parties for matching SELLER roles.
@@ -450,5 +520,88 @@ public class TmfPersistenceService {
         return Math.abs(valueA - valueB) < EPS;
     }
 
+    /**
+     * Returns only the ACBRs that are not already present in TMF.
+     *
+     * @param acbrs the ACBRs received from the Billing Engine
+     * @return the subset of ACBRs that must be persisted
+     * @throws Exception if an error occurs while querying TMF
+     */
+    private List<AppliedCustomerBillingRate> getNewAcbrs(
+            List<AppliedCustomerBillingRate> acbrs)
+            throws Exception {
+
+    	List<AppliedCustomerBillingRate> newAcbrs =
+                new ArrayList<>();
+
+        for (AppliedCustomerBillingRate acbr : acbrs) {
+
+            AppliedCustomerBillingRate existingAcbr =
+                    isAcbrAlreadyInTMF(acbr);
+
+            if (existingAcbr == null) {
+
+                logger.debug(
+                        "New ACBR found. Coverage [{} - {})",
+                        acbr.getPeriodCoverage().getStartDateTime(),
+                        acbr.getPeriodCoverage().getEndDateTime());
+
+                newAcbrs.add(acbr);
+
+            } else {
+
+                logger.info(
+                        "ACBR already present in TMF with id {}. Coverage [{} - {}).",
+                        existingAcbr.getId(),
+                        acbr.getPeriodCoverage().getStartDateTime(),
+                        acbr.getPeriodCoverage().getEndDateTime());
+            }
+        }
+
+        logger.info(
+                "{} of {} ACBRs need to be persisted",
+                newAcbrs.size(),
+                acbrs.size());
+
+        return newAcbrs;
     
+    }
+    
+    private CustomerBill createCustomerBillForNewAcbrs(
+            CustomerBill originalCB,
+            List<AppliedCustomerBillingRate> newAcbrs) throws IOException {
+
+    	logger.debug("Start create CB for new ACBRs...");
+    	
+        CustomerBill cb =
+                CustomerBill.fromJson(
+                        originalCB.toJson());
+
+        float totalTaxExcluded = 0f;
+
+        for (AppliedCustomerBillingRate acbr : newAcbrs) {
+
+            totalTaxExcluded +=
+                    acbr.getTaxExcludedAmount()
+                            .getValue();
+        }
+
+        Money money = new Money();
+        money.setUnit(
+                originalCB.getTaxExcludedAmount()
+                        .getUnit());
+
+        money.setValue(totalTaxExcluded);
+
+        cb.setAmountDue(money);
+        cb.setRemainingAmount(money);
+        cb.setTaxExcludedAmount(money);
+        
+
+        cb.setTaxIncludedAmount(null);
+        cb.setTaxItem(null);
+
+        return cb;
+    }
+
 }

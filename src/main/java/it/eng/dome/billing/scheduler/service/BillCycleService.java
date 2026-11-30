@@ -218,8 +218,8 @@ public class BillCycleService{
 	 * @return true if the bill date falls within the billingPeriod, false otherwise
 	 */
 	public boolean isBillDateWithinBillingPeriod(@NotNull OffsetDateTime billingDate, @NotNull TimePeriod billingPeriod) {
-		return (!billingDate.isBefore(billingPeriod.getStartDateTime())) && (!billingDate.isAfter(billingPeriod.getEndDateTime()));
-		//return (!billingDate.isBefore(billingPeriod.getStartDateTime())) && (billingDate.isBefore(billingPeriod.getEndDateTime()));
+		//return (!billingDate.isBefore(billingPeriod.getStartDateTime())) && (!billingDate.isAfter(billingPeriod.getEndDateTime()));
+		return (!billingDate.isBefore(billingPeriod.getStartDateTime())) && (billingDate.isBefore(billingPeriod.getEndDateTime()));
 	}
 
 }
